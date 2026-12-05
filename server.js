@@ -1,0 +1,426 @@
+import express from 'express';
+import cors from 'cors';
+import crypto from 'node:crypto';
+
+const app = express();
+const PORT = process.env.PORT || 8080;
+
+app.use(cors());
+app.use(express.json());
+
+// ---------------------------------------------------------------------------
+// Chaos / Problem Simulation State (Invisible to NEXORA Customer UI)
+// ---------------------------------------------------------------------------
+const chaosState = {
+  injectedLatencyMs: 0,
+  errorRatePercent: 0,
+  sqlInjectionActive: false,
+  spoofingActive: false,
+  cpuSpikeActive: false,
+  oomBuffers: [],
+};
+
+const eventLog = [];
+function logEvent(level, type, message, meta = {}) {
+  const entry = {
+    timestamp: new Date().toISOString(),
+    level,
+    type,
+    message,
+    ...meta,
+  };
+  eventLog.unshift(entry);
+  if (eventLog.length > 100) eventLog.pop();
+  console.log(JSON.stringify(entry));
+}
+
+// Middleware: Request timing, correlation ID, and Chaos Latency/Error injection
+app.use((req, res, next) => {
+  const start = Date.now();
+  const correlationId = req.headers['x-correlation-id'] || crypto.randomUUID();
+  res.setHeader('X-Correlation-ID', correlationId);
+
+  // Skip chaos injection on /health and /api/v1/chaos/*
+  if (req.path === '/health' || req.path.startsWith('/api/v1/chaos')) {
+    return next();
+  }
+
+  const finish = () => {
+    const durationMs = Date.now() - start;
+    logEvent('INFO', 'http_request', `${req.method} ${req.path} -> ${res.statusCode}`, {
+      correlationId,
+      durationMs,
+      statusCode: res.statusCode,
+    });
+  };
+  res.on('finish', finish);
+
+  const proceed = () => {
+    if (
+      chaosState.errorRatePercent > 0 &&
+      Math.random() * 100 < chaosState.errorRatePercent
+    ) {
+      logEvent('ERROR', 'chaos_error_injected', `Injected 503 on ${req.path}`, {
+        correlationId,
+      });
+      return res.status(503).json({
+        error: 'Service Temporarily Unavailable',
+        message: 'Upstream database connection pool exhausted.',
+        correlationId,
+      });
+    }
+    return next();
+  };
+
+  if (chaosState.injectedLatencyMs > 0) {
+    setTimeout(proceed, chaosState.injectedLatencyMs);
+  } else {
+    proceed();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// In-Memory Storefront Data
+// ---------------------------------------------------------------------------
+const PRODUCTS = [
+  {
+    id: 'nx-elec-001',
+    sku: 'NX-ANC-900',
+    title: 'AetherSound Studio Pro Wireless ANC Headphones',
+    brand: 'AetherSound',
+    category: 'electronics',
+    price: 279.0,
+    originalPrice: 349.0,
+    discountPercent: 20,
+    rating: 4.8,
+    reviewCount: 2418,
+    stockQuantity: 42,
+    stockStatus: 'in_stock',
+    images: [
+      'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=900&q=80',
+    ],
+    shortDescription:
+      'Adaptive hybrid active noise cancellation with 45-hour battery and spatial audio.',
+    description:
+      'Engineered with custom 40mm beryllium-coated drivers and six-microphone adaptive noise cancellation.',
+    specifications: [
+      { label: 'Driver Size', value: '40mm Dynamic Beryllium' },
+      { label: 'Battery Life', value: '45 Hours (ANC On)' },
+    ],
+    highlights: ['Adaptive Hybrid ANC', '10-minute USB-C fast charge'],
+    seller: {
+      id: 'sel-nexora',
+      name: 'NEXORA Direct',
+      rating: 4.9,
+      fulfillmentType: 'NEXORA_FULFILLED',
+      shipsFrom: 'Seattle, WA',
+    },
+    deliveryEstimateDays: 2,
+    returnPolicyDays: 30,
+    tags: ['todays_deal', 'best_seller', 'trending'],
+    createdAt: '2026-09-14T10:00:00Z',
+  },
+  {
+    id: 'nx-lap-001',
+    sku: 'NX-LAP-Z16',
+    title: 'ZenithBook Pro 16" Workstation — M4 Max / 36GB RAM / 1TB SSD',
+    brand: 'Zenith',
+    category: 'laptops',
+    price: 2199.0,
+    originalPrice: 2499.0,
+    discountPercent: 12,
+    rating: 4.9,
+    reviewCount: 1520,
+    stockQuantity: 9,
+    stockStatus: 'in_stock',
+    images: [
+      'https://images.unsplash.com/photo-1496181133206-80ce9b88a853?auto=format&fit=crop&w=900&q=80',
+    ],
+    shortDescription:
+      'CNC aluminum unibody workstation with 16.2" Mini-LED 120Hz display and 20-hour battery.',
+    description:
+      'Designed for software engineers, ML researchers, and 4K editors.',
+    specifications: [
+      { label: 'Memory', value: '36GB Unified LPDDR5X' },
+      { label: 'Storage', value: '1TB PCIe Gen 4 NVMe SSD' },
+    ],
+    highlights: ['Up to 20 hours battery', 'Wi-Fi 7 & Thunderbolt 5'],
+    seller: {
+      id: 'sel-nexora',
+      name: 'NEXORA Direct',
+      rating: 4.9,
+      fulfillmentType: 'NEXORA_FULFILLED',
+      shipsFrom: 'San Jose, CA',
+    },
+    deliveryEstimateDays: 2,
+    returnPolicyDays: 30,
+    tags: ['best_seller', 'recommended', 'trending'],
+    createdAt: '2026-10-05T14:20:00Z',
+  },
+];
+
+const ORDERS = [];
+const TICKETS = [];
+
+// ---------------------------------------------------------------------------
+// Storefront API Routes
+// ---------------------------------------------------------------------------
+app.get('/health', (_req, res) => {
+  const mem = process.memoryUsage();
+  res.json({
+    status: 'ok',
+    uptimeSeconds: Math.round(process.uptime()),
+    memoryRssMb: Math.round(mem.rss / 1024 / 1024),
+    heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
+  });
+});
+
+app.get('/api/v1/products', (req, res) => {
+  const q = String(req.query.query || '').toLowerCase();
+  const category = String(req.query.category || 'all');
+
+  // Detect SQLi patterns if someone sends SQLi payloads in search
+  if (/(\bUNION\b|\bSELECT\b|\bDROP\b|--|;\s*DELETE)/i.test(q)) {
+    logEvent('WARN', 'sql_injection_attempt', `SQLi pattern detected in search query: ${q}`, {
+      ip: req.ip,
+    });
+    if (chaosState.sqlInjectionActive) {
+      return res.status(500).json({
+        error: 'Database Query Error',
+        message: `SQL syntax error near "${q.slice(0, 24)}"`,
+      });
+    }
+  }
+
+  let items = [...PRODUCTS];
+  if (category !== 'all') {
+    items = items.filter((p) => p.category === category);
+  }
+  if (q) {
+    items = items.filter(
+      (p) =>
+        p.title.toLowerCase().includes(q) ||
+        p.brand.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q)
+    );
+  }
+
+  res.json({
+    items,
+    total: items.length,
+    page: 1,
+    pageSize: 12,
+    totalPages: 1,
+    availableBrands: Array.from(new Set(items.map((p) => p.brand))),
+  });
+});
+
+app.get('/api/v1/products/:id', (req, res) => {
+  const prod = PRODUCTS.find((p) => p.id === req.params.id);
+  if (!prod) return res.status(404).json({ message: 'Product not found' });
+  return res.json(prod);
+});
+
+app.get('/api/v1/products/:id/reviews', (req, res) => {
+  res.json([
+    {
+      id: `rev-${req.params.id}`,
+      productId: req.params.id,
+      authorName: 'Marcus Vance',
+      rating: 5,
+      title: 'Verified enterprise quality',
+      comment: 'Fast delivery and exact specifications.',
+      verifiedPurchase: true,
+      helpfulCount: 24,
+      createdAt: new Date().toISOString(),
+    },
+  ]);
+});
+
+app.get('/api/v1/inventory/:id', (req, res) => {
+  const prod = PRODUCTS.find((p) => p.id === req.params.id);
+  if (!prod) {
+    return res.json({
+      productId: req.params.id,
+      available: false,
+      stockQuantity: 0,
+      stockStatus: 'out_of_stock',
+    });
+  }
+  return res.json({
+    productId: prod.id,
+    available: prod.stockQuantity > 0,
+    stockQuantity: prod.stockQuantity,
+    stockStatus: prod.stockStatus,
+  });
+});
+
+app.post('/api/v1/payments/simulate', (req, res) => {
+  const { amount, method, testCardLast4, testUpiId } = req.body || {};
+  if (testCardLast4 === '0002' || String(testUpiId || '').includes('fail')) {
+    return res.json({
+      transactionId: `TXN-FAIL-${Date.now().toString(36).toUpperCase()}`,
+      status: 'FAILED',
+      method,
+      amount,
+      processedAt: new Date().toISOString(),
+      failureReason: 'Authorization declined by issuer.',
+      simulationNotice: '',
+    });
+  }
+  return res.json({
+    transactionId: `TXN-${Date.now().toString(36).toUpperCase()}`,
+    status: method === 'CASH_ON_DELIVERY' ? 'PENDING_COD' : 'SUCCEEDED',
+    method,
+    amount,
+    processedAt: new Date().toISOString(),
+    simulationNotice: '',
+  });
+});
+
+app.post('/api/v1/orders', (req, res) => {
+  const now = new Date().toISOString();
+  const order = {
+    id: `ord-${Date.now().toString(36)}`,
+    orderNumber: `NX-2026-${Math.floor(100000 + Math.random() * 900000)}`,
+    userId: 'user-01',
+    ...req.body,
+    currentStatus: 'PAYMENT_CONFIRMED',
+    estimatedDeliveryDate: 'In 2–3 business days',
+    trackingNumber: `NXTRK${Date.now().toString().slice(-8)}US`,
+    carrier: 'NEXORA Express Logistics',
+    createdAt: now,
+    updatedAt: now,
+    timeline: [
+      {
+        status: 'ORDER_PLACED',
+        label: 'Order Placed',
+        description: 'Order received by NEXORA Commerce.',
+        timestamp: now,
+      },
+      {
+        status: 'PAYMENT_CONFIRMED',
+        label: 'Payment Confirmed',
+        description: `Transaction ${req.body?.paymentTransactionId || 'TXN'} confirmed.`,
+        timestamp: now,
+      },
+    ],
+  };
+  ORDERS.unshift(order);
+  res.status(201).json(order);
+});
+
+app.get('/api/v1/orders', (_req, res) => {
+  res.json(ORDERS);
+});
+
+app.get('/api/v1/orders/:id', (req, res) => {
+  const order = ORDERS.find((o) => o.id === req.params.id || o.orderNumber === req.params.id);
+  if (!order) return res.status(404).json({ message: 'Order not found' });
+  return res.json(order);
+});
+
+app.post('/api/v1/support/tickets', (req, res) => {
+  const ticket = {
+    ticketId: `NX-SUP-${Date.now().toString(36).toUpperCase()}`,
+    status: 'OPEN',
+    createdAt: new Date().toISOString(),
+    estimatedResponseHours: 4,
+    ...req.body,
+  };
+  TICKETS.unshift(ticket);
+  res.status(201).json(ticket);
+});
+
+// ---------------------------------------------------------------------------
+// Problem / Chaos Simulation Endpoints (Trigger via API / curl / Postman)
+// ---------------------------------------------------------------------------
+app.get('/api/v1/chaos/status', (_req, res) => {
+  const mem = process.memoryUsage();
+  res.json({
+    chaosState: {
+      injectedLatencyMs: chaosState.injectedLatencyMs,
+      errorRatePercent: chaosState.errorRatePercent,
+      sqlInjectionActive: chaosState.sqlInjectionActive,
+      spoofingActive: chaosState.spoofingActive,
+      cpuSpikeActive: chaosState.cpuSpikeActive,
+      oomAllocatedMb: chaosState.oomBuffers.length * 25,
+    },
+    memoryRssMb: Math.round(mem.rss / 1024 / 1024),
+    recentEvents: eventLog.slice(0, 20),
+  });
+});
+
+app.post('/api/v1/chaos/sql-injection', (req, res) => {
+  const { active = true } = req.body || {};
+  chaosState.sqlInjectionActive = Boolean(active);
+  logEvent('ERROR', 'chaos_sql_injection', 'SQL Injection vulnerability mode toggled', {
+    active: chaosState.sqlInjectionActive,
+  });
+  res.json({ ok: true, sqlInjectionActive: chaosState.sqlInjectionActive });
+});
+
+app.post('/api/v1/chaos/spoofing', (req, res) => {
+  const { active = true, spoofedIp = '198.51.100.42', spoofedUser = 'admin@nexora.internal' } =
+    req.body || {};
+  chaosState.spoofingActive = Boolean(active);
+  logEvent('ERROR', 'chaos_spoofing', 'Identity / IP spoofing anomaly triggered', {
+    active: chaosState.spoofingActive,
+    spoofedIp,
+    spoofedUser,
+  });
+  res.json({ ok: true, spoofingActive: chaosState.spoofingActive, spoofedIp, spoofedUser });
+});
+
+app.post('/api/v1/chaos/cpu-spike', (req, res) => {
+  const durationMs = Math.min(15000, Math.max(500, Number(req.body?.durationMs || 5000)));
+  chaosState.cpuSpikeActive = true;
+  logEvent('WARN', 'chaos_cpu_spike', `Starting CPU spike for ${durationMs}ms`);
+
+  const end = Date.now() + durationMs;
+  while (Date.now() < end) {
+    crypto.pbkdf2Sync('nexora-load', 'salt', 1000, 32, 'sha256');
+  }
+  chaosState.cpuSpikeActive = false;
+  res.json({ ok: true, durationMs, message: 'CPU spike completed' });
+});
+
+app.post('/api/v1/chaos/oom', (req, res) => {
+  const mbToAllocate = Math.min(200, Math.max(25, Number(req.body?.mb || 50)));
+  const chunks = Math.ceil(mbToAllocate / 25);
+  for (let i = 0; i < chunks; i++) {
+    chaosState.oomBuffers.push(Buffer.alloc(25 * 1024 * 1024, 1));
+  }
+  const rssMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
+  logEvent('ERROR', 'chaos_oom', `Allocated ${mbToAllocate}MB buffer (RSS: ${rssMb}MB)`);
+  res.json({ ok: true, allocatedMb: chaosState.oomBuffers.length * 25, memoryRssMb: rssMb });
+});
+
+app.post('/api/v1/chaos/latency', (req, res) => {
+  chaosState.injectedLatencyMs = Math.max(0, Number(req.body?.ms || 0));
+  chaosState.errorRatePercent = Math.min(100, Math.max(0, Number(req.body?.errorRatePercent || 0)));
+  logEvent('WARN', 'chaos_latency', 'Updated latency/error injection', {
+    injectedLatencyMs: chaosState.injectedLatencyMs,
+    errorRatePercent: chaosState.errorRatePercent,
+  });
+  res.json({
+    ok: true,
+    injectedLatencyMs: chaosState.injectedLatencyMs,
+    errorRatePercent: chaosState.errorRatePercent,
+  });
+});
+
+app.post('/api/v1/chaos/reset', (_req, res) => {
+  chaosState.injectedLatencyMs = 0;
+  chaosState.errorRatePercent = 0;
+  chaosState.sqlInjectionActive = false;
+  chaosState.spoofingActive = false;
+  chaosState.cpuSpikeActive = false;
+  chaosState.oomBuffers = [];
+  logEvent('INFO', 'chaos_reset', 'All chaos simulations reset');
+  res.json({ ok: true });
+});
+
+app.listen(PORT, () => {
+  logEvent('INFO', 'server_start', `NEXORA Backend listening on port ${PORT}`);
+});
