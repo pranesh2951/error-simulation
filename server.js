@@ -166,20 +166,91 @@ const TICKETS = [];
 // Storefront API Routes
 // ---------------------------------------------------------------------------
 app.get('/', (_req, res) => {
-  res.json({
-    service: 'nexora-simulation-backend',
-    status: 'running',
-    endpoints: {
-      health: 'GET /health',
-      status: 'GET /api/v1/chaos/status',
-      sqlInjection: 'POST /api/v1/chaos/sql-injection  { "active": true }',
-      spoofing: 'POST /api/v1/chaos/spoofing       { "active": true }',
-      cpuSpike: 'POST /api/v1/chaos/cpu-spike      { "durationMs": 5000 }',
-      oom: 'POST /api/v1/chaos/oom            { "mb": 50 }',
-      latency: 'POST /api/v1/chaos/latency        { "ms": 3000, "errorRatePercent": 50 }',
-      reset: 'POST /api/v1/chaos/reset',
-    },
-  });
+  res.type('html').send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Problem Simulation Console</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0b1221; color: #e2e8f0; margin: 0; padding: 24px; }
+    .wrap { max-width: 900px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 6px; color: #fff; }
+    p { color: #94a3b8; font-size: 13px; margin: 0 0 20px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .card { background: #151f36; border: 1px solid #26334d; border-radius: 10px; padding: 14px; }
+    .card h2 { font-size: 14px; margin: 0 0 6px; color: #fff; }
+    .card p { font-size: 12px; margin: 0 0 12px; }
+    button { width: 100%; padding: 9px 12px; border: 0; border-radius: 7px; font-weight: 600; font-size: 12px; cursor: pointer; color: #fff; background: #4f46e5; }
+    button:hover { background: #4338ca; }
+    button.warn { background: #d97706; }
+    button.warn:hover { background: #b45309; }
+    button.danger { background: #e11d48; }
+    button.danger:hover { background: #be123c; }
+    button.reset { background: #059669; margin-top: 14px; width: auto; padding: 9px 18px; }
+    pre { background: #070c17; border: 1px solid #1e293b; border-radius: 10px; padding: 14px; font-size: 12px; overflow: auto; max-height: 320px; margin-top: 16px; color: #cbd5e1; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Problem Simulation Console</h1>
+    <p>Trigger real backend anomalies on this Render service and inspect live telemetry.</p>
+    <div class="grid">
+      <div class="card">
+        <h2>SQL Injection</h2>
+        <p>Enable SQLi failure mode on search queries.</p>
+        <button class="danger" onclick="trigger('/api/v1/chaos/sql-injection', { active: true })">Trigger SQL Injection</button>
+      </div>
+      <div class="card">
+        <h2>Identity / IP Spoofing</h2>
+        <p>Emit forged identity &amp; IP spoofing anomaly.</p>
+        <button class="danger" onclick="trigger('/api/v1/chaos/spoofing', { active: true })">Trigger Spoofing</button>
+      </div>
+      <div class="card">
+        <h2>CPU Spike</h2>
+        <p>Run CPU-bound PBKDF2 loop for 5 seconds.</p>
+        <button class="warn" onclick="trigger('/api/v1/chaos/cpu-spike', { durationMs: 5000 })">Trigger CPU Spike (5s)</button>
+      </div>
+      <div class="card">
+        <h2>OOM / Memory Spike</h2>
+        <p>Allocate +75 MB buffer in process memory.</p>
+        <button class="danger" onclick="trigger('/api/v1/chaos/oom', { mb: 75 })">Allocate +75 MB</button>
+      </div>
+      <div class="card">
+        <h2>Latency &amp; 503 Errors</h2>
+        <p>Inject 3000ms delay &amp; 50% HTTP 503 rate.</p>
+        <button class="warn" onclick="trigger('/api/v1/chaos/latency', { ms: 3000, errorRatePercent: 50 })">Inject Latency + 503s</button>
+      </div>
+      <div class="card">
+        <h2>Refresh Status</h2>
+        <p>Fetch current memory RSS and recent logs.</p>
+        <button onclick="refreshStatus()">Refresh Status</button>
+      </div>
+    </div>
+    <button class="reset" onclick="trigger('/api/v1/chaos/reset', {})">Reset All Simulations</button>
+    <pre id="out">Loading status...</pre>
+  </div>
+  <script>
+    const out = document.getElementById('out');
+    async function refreshStatus() {
+      const r = await fetch('/api/v1/chaos/status');
+      out.textContent = JSON.stringify(await r.json(), null, 2);
+    }
+    async function trigger(url, body) {
+      out.textContent = 'Running ' + url + '...';
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await r.json();
+      await refreshStatus();
+      out.textContent = 'Action result:\\n' + JSON.stringify(data, null, 2) + '\\n\\n' + out.textContent;
+    }
+    refreshStatus();
+  </script>
+</body>
+</html>`);
 });
 
 app.get('/health', (_req, res) => {
