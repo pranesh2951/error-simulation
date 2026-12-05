@@ -165,6 +165,23 @@ const TICKETS = [];
 // ---------------------------------------------------------------------------
 // Storefront API Routes
 // ---------------------------------------------------------------------------
+app.get('/', (_req, res) => {
+  res.json({
+    service: 'nexora-simulation-backend',
+    status: 'running',
+    endpoints: {
+      health: 'GET /health',
+      status: 'GET /api/v1/chaos/status',
+      sqlInjection: 'POST /api/v1/chaos/sql-injection  { "active": true }',
+      spoofing: 'POST /api/v1/chaos/spoofing       { "active": true }',
+      cpuSpike: 'POST /api/v1/chaos/cpu-spike      { "durationMs": 5000 }',
+      oom: 'POST /api/v1/chaos/oom            { "mb": 50 }',
+      latency: 'POST /api/v1/chaos/latency        { "ms": 3000, "errorRatePercent": 50 }',
+      reset: 'POST /api/v1/chaos/reset',
+    },
+  });
+});
+
 app.get('/health', (_req, res) => {
   const mem = process.memoryUsage();
   res.json({
