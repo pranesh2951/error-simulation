@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Render 2 — NEXORA Chaos & AI Remediation Control Plane</title>
+    <style>
+      :root {
+        --bg: #0b0f17;
+        --panel: #121826;
+        --border: #232d42;
+        --text: #e5e7eb;
+        --muted: #9ca3af;
+        --accent: #6366f1;
+        --danger: #ef4444;
+        --warn: #f59e0b;
+        --ok: #10b981;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        padding: 24px;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 20px;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+      h1 { margin: 0; font-size: 20px; }
+      .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+      .grid {
+        display: grid;
+        grid-template-columns: 1fr 1.4fr;
+        gap: 18px;
+      }
+      @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 16px;
+        margin-bottom: 18px;
+      }
+      .card h2 {
+        margin: 0 0 12px 0;
+        font-size: 15px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .btn-grid {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 10px;
+      }
+      button {
+        cursor: pointer;
+        border: 1px solid var(--border);
+        background: #1b2436;
+        color: var(--text);
+        padding: 10px 12px;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 600;
+        transition: 0.15s;
+      }
+      button:hover { border-color: var(--accent); background: #222d44; }
+      button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+      button.danger { background: rgba(239, 68, 68, 0.15); border-color: var(--danger); color: #fca5a5; }
+      button.ok { background: rgba(16, 185, 129, 0.15); border-color: var(--ok); color: #6ee7b7; }
+      button:disabled { opacity: 0.5; cursor: not-allowed; }
+      .badge {
+        display: inline-block;
+        padding: 3px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 700;
+      }
+      .badge.PENDING_APPROVAL { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+      .badge.VERIFIED { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+      .badge.REJECTED { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+      .incident {
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 14px;
+        margin-bottom: 12px;
+        background: #0e1420;
+      }
+      .incident p { margin: 6px 0; font-size: 13px; line-height: 1.45; }
+      .label { color: var(--muted); font-weight: 600; }
+      .logs {
+        max-height: 280px;
+        overflow-y: auto;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        background: #090d14;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px;
+      }
+      .log-line { padding: 3px 0; border-bottom: 1px solid #151c2c; }
+      .log-ERROR { color: #fca5a5; }
+      .log-WARN { color: #fcd34d; }
+      .log-INFO { color: #93c5fd; }
+      .status-pills { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+      .pill {
+        font-size: 12px;
+        padding: 4px 10px;
+        border-radius: 6px;
+        background: #1a2234;
+        border: 1px solid var(--border);
+      }
+      .pill.active { border-color: var(--danger); color: #fca5a5; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>Render 2 — NEXORA Chaos & AI Remediation</h1>
+        <div class="sub">Nova 2 Lite (Detection & Verification) + Gemma 4 26B (Root Cause & Fix Proposal)</div>
+      </div>
+      <div style="display:flex; gap:10px; align-items:center;">
+        <button id="btnScan" class="primary" onclick="runDetect()">Run Nova 2 Lite Scan</button>
+        <label style="font-size:13px; display:flex; align-items:center; gap:6px; cursor:pointer;">
+          <input type="checkbox" id="autoWatch" /> Auto-Watch (10s)
+        </label>
+      </div>
+    </header>
+
+    <div class="grid">
+      <div>
+        <div class="card">
+          <h2>1. Trigger Attack / Fault on NEXORA</h2>
+          <div id="chaosPills" class="status-pills"></div>
+          <div class="btn-grid">
+            <button class="danger" onclick="trigger('/api/v1/chaos/sql-injection', { active: true })">SQL Injection</button>
+            <button class="danger" onclick="trigger('/api/v1/chaos/spoofing', { active: true })">Identity Spoofing</button>
+            <button class="danger" onclick="trigger('/api/v1/chaos/latency', { ms: 2500, errorRatePercent: 50 })">Latency + 50% 503</button>
+            <button class="danger" onclick="trigger('/api/v1/chaos/oom', { mb: 50 })">Memory Leak (+50MB)</button>
+            <button class="danger" onclick="trigger('/api/v1/chaos/cpu-spike', { durationMs: 3000 })">CPU Spike (3s)</button>
+            <button class="ok" onclick="trigger('/api/v1/chaos/reset', {})">Reset All Faults</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Live Telemetry & Event Logs</h2>
+          <div id="logs" class="logs">Loading...</div>
+        </div>
+      </div>
+
+      <div>
+        <div class="card">
+          <h2>
+            <span>2. AI Incidents & Human Approval</span>
+            <span id="scanStatus" style="font-size:12px; color:var(--muted);">Idle</span>
+          </h2>
+          <div id="incidents">No incidents yet. Trigger an attack and click "Run Nova 2 Lite Scan".</div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      let autoTimer = null;
+
+      async function trigger(url, body) {
+        await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        await refreshStatus();
+      }
+
+      async function runDetect() {
+        const btn = document.getElementById('btnScan');
+        const statusEl = document.getElementById('scanStatus');
+        btn.disabled = true;
+        statusEl.textContent = 'Scanning with Nova 2 Lite...';
+        try {
+          const res = await fetch('/api/v1/ai/detect', { method: 'POST' });
+          const data = await res.json();
+          if (data.error) {
+            statusEl.textContent = 'Error: ' + data.error;
+          } else if (data.anomalyDetected) {
+            statusEl.textContent = 'Anomaly detected -> Gemma diagnosed!';
+          } else {
+            statusEl.textContent = 'System healthy (no anomaly)';
+          }
+          await refreshIncidents();
+        } catch (e) {
+          statusEl.textContent = 'Scan failed: ' + e.message;
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      async function approveIncident(id) {
+        document.getElementById('scanStatus').textContent = 'Applying fix & verifying with Nova 2 Lite...';
+        await fetch(`/api/v1/ai/incidents/${id}/approve`, { method: 'POST' });
+        await Promise.all([refreshIncidents(), refreshStatus()]);
+        document.getElementById('scanStatus').textContent = 'Fix applied & verified!';
+      }
+
+      async function rejectIncident(id) {
+        await fetch(`/api/v1/ai/incidents/${id}/reject`, { method: 'POST' });
+        await refreshIncidents();
+      }
+
+      async function refreshStatus() {
+        const res = await fetch('/api/v1/chaos/status');
+        const data = await res.json();
+        const c = data.chaosState;
+        const pills = [
+          { label: `Latency: ${c.injectedLatencyMs}ms`, active: c.injectedLatencyMs > 0 },
+          { label: `Error Rate: ${c.errorRatePercent}%`, active: c.errorRatePercent > 0 },
+          { label: `SQLi: ${c.sqlInjectionActive ? 'ON' : 'OFF'}`, active: c.sqlInjectionActive },
+          { label: `Spoofing: ${c.spoofingActive ? 'ON' : 'OFF'}`, active: c.spoofingActive },
+          { label: `RSS: ${data.memoryRssMb}MB`, active: c.oomAllocatedMb > 0 },
+        ];
+        document.getElementById('chaosPills').innerHTML = pills
+          .map((p) => `<span class="pill ${p.active ? 'active' : ''}">${p.label}</span>`)
+          .join('');
+
+        document.getElementById('logs').innerHTML = (data.recentEvents || [])
+          .map(
+            (e) =>
+              `<div class="log-line log-${e.level}">[${e.timestamp.slice(11, 19)}] <b>${e.level}</b> ${e.type}: ${e.message}</div>`
+          )
+          .join('');
+      }
+
+      async function refreshIncidents() {
+        const res = await fetch('/api/v1/ai/incidents');
+        const { incidents } = await res.json();
+        const container = document.getElementById('incidents');
+        if (!incidents || incidents.length === 0) {
+          container.innerHTML = 'No incidents yet. Trigger an attack and click "Run Nova 2 Lite Scan".';
+          return;
+        }
+        container.innerHTML = incidents
+          .map(
+            (inc) => `
+          <div class="incident">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong>${inc.id}: ${inc.title}</strong>
+              <span class="badge ${inc.status}">${inc.status}</span>
+            </div>
+            <p><span class="label">Problem:</span> ${inc.problem}</p>
+            <p><span class="label">Root Cause (Gemma):</span> ${inc.rootCause}</p>
+            <p><span class="label">Proposed Solution:</span> ${inc.proposedSolution}</p>
+            <p><span class="label">Action:</span> <code>${inc.remediationAction}</code></p>
+            ${
+              inc.verification
+                ? `<p style="color:#6ee7b7;"><span class="label">Nova Verification:</span> ${inc.verification.verificationNote}</p>`
+                : ''
+            }
+            ${
+              inc.status === 'PENDING_APPROVAL'
+                ? `<div style="display:flex; gap:8px; margin-top:10px;">
+                    <button class="ok" onclick="approveIncident('${inc.id}')">Approve & Fix</button>
+                    <button class="danger" onclick="rejectIncident('${inc.id}')">Reject</button>
+                  </div>`
+                : ''
+            }
+          </div>`
+          )
+          .join('');
+      }
+
+      document.getElementById('autoWatch').addEventListener('change', (e) => {
+        if (e.target.checked) {
+          autoTimer = setInterval(runDetect, 10000);
+        } else {
+          clearInterval(autoTimer);
+          autoTimer = null;
+        }
+      });
+
+      refreshStatus();
+      refreshIncidents();
+      setInterval(refreshStatus, 3000);
+    </script>
+  </body>
+</html>

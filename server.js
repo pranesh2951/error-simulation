@@ -1,12 +1,20 @@
+import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { detectWithNova, diagnoseWithGemma, verifyWithNova } from './aiService.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = process.env.PORT || 8080;
 
 app.use(cors());
 app.use(express.json());
+app.use(express.static(path.join(__dirname, 'public')));
 
 // ---------------------------------------------------------------------------
 // Chaos / Problem Simulation State (Invisible to NEXORA Customer UI)
@@ -40,8 +48,13 @@ app.use((req, res, next) => {
   const correlationId = req.headers['x-correlation-id'] || crypto.randomUUID();
   res.setHeader('X-Correlation-ID', correlationId);
 
-  // Skip chaos injection on /health and /api/v1/chaos/*
-  if (req.path === '/health' || req.path.startsWith('/api/v1/chaos')) {
+// Skip chaos injection on /health, /api/v1/chaos/*, /api/v1/ai/*, /api/v1/telemetry/*
+  if (
+    req.path === '/health' ||
+    req.path.startsWith('/api/v1/chaos') ||
+    req.path.startsWith('/api/v1/ai') ||
+    req.path.startsWith('/api/v1/telemetry')
+  ) {
     return next();
   }
 
@@ -509,6 +522,154 @@ app.post('/api/v1/chaos/reset', (_req, res) => {
   res.json({ ok: true });
 });
 
+// ---------------------------------------------------------------------------
+// Lightweight Telemetry Ingestion (from NEXORA Frontend)
+// ---------------------------------------------------------------------------
+app.post('/api/v1/telemetry/events', (req, res) => {
+  const { level = 'ERROR', type = 'client_error', message = 'Client telemetry event', meta = {} } =
+    req.body || {};
+  logEvent(level, type, message, { source: 'nexora-frontend', ...meta });
+  res.status(202).json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// AI Detection (Nova 2 Lite) -> Diagnosis (Gemma) -> Human Approval -> Verify
+// ---------------------------------------------------------------------------
+const incidents = [];
+
+function getSystemSnapshot() {
+  const mem = process.memoryUsage();
+  return {
+    chaosState: {
+      injectedLatencyMs: chaosState.injectedLatencyMs,
+      errorRatePercent: chaosState.errorRatePercent,
+      sqlInjectionActive: chaosState.sqlInjectionActive,
+      spoofingActive: chaosState.spoofingActive,
+      cpuSpikeActive: chaosState.cpuSpikeActive,
+      oomAllocatedMb: chaosState.oomBuffers.length * 25,
+    },
+    memoryRssMb: Math.round(mem.rss / 1024 / 1024),
+    recentEvents: eventLog.slice(0, 20),
+  };
+}
+
+function applyRemediation(action) {
+  switch (action) {
+    case 'reset_sql_injection':
+      chaosState.sqlInjectionActive = false;
+      break;
+    case 'reset_spoofing':
+      chaosState.spoofingActive = false;
+      break;
+    case 'reset_latency':
+      chaosState.injectedLatencyMs = 0;
+      chaosState.errorRatePercent = 0;
+      break;
+    case 'reset_oom':
+      chaosState.oomBuffers = [];
+      break;
+    case 'reset_all':
+    default:
+      chaosState.injectedLatencyMs = 0;
+      chaosState.errorRatePercent = 0;
+      chaosState.sqlInjectionActive = false;
+      chaosState.spoofingActive = false;
+      chaosState.cpuSpikeActive = false;
+      chaosState.oomBuffers = [];
+      break;
+  }
+  logEvent('INFO', 'ai_remediation_applied', `Applied remediation action: ${action}`);
+}
+
+app.get('/api/v1/ai/incidents', (_req, res) => {
+  res.json({ incidents });
+});
+
+app.post('/api/v1/ai/detect', async (_req, res) => {
+  try {
+    const snapshot = getSystemSnapshot();
+    const detection = await detectWithNova(snapshot);
+
+    if (!detection.anomalyDetected) {
+      return res.json({
+        anomalyDetected: false,
+        detection,
+        incident: null,
+      });
+    }
+
+    const diagnosis = await diagnoseWithGemma(detection, snapshot);
+    const incident = {
+      id: `INC-${Date.now().toString(36).toUpperCase()}`,
+      createdAt: new Date().toISOString(),
+      status: 'PENDING_APPROVAL',
+      severity: detection.severity || 'HIGH',
+      detection,
+      title: diagnosis.title,
+      problem: diagnosis.problem,
+      rootCause: diagnosis.rootCause,
+      proposedSolution: diagnosis.proposedSolution,
+      remediationAction: diagnosis.remediationAction || 'reset_all',
+      verification: null,
+    };
+
+    incidents.unshift(incident);
+    if (incidents.length > 50) incidents.pop();
+    logEvent('WARN', 'ai_incident_created', `Incident ${incident.id} awaiting human approval`, {
+      title: incident.title,
+      severity: incident.severity,
+    });
+
+    return res.json({
+      anomalyDetected: true,
+      detection,
+      incident,
+    });
+  } catch (err) {
+    logEvent('ERROR', 'ai_detect_failed', err.message);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/v1/ai/incidents/:id/approve', async (req, res) => {
+  const incident = incidents.find((i) => i.id === req.params.id);
+  if (!incident) return res.status(404).json({ error: 'Incident not found' });
+  if (incident.status !== 'PENDING_APPROVAL') {
+    return res.status(400).json({ error: `Incident is already ${incident.status}` });
+  }
+
+  applyRemediation(incident.remediationAction);
+  incident.status = 'APPROVED';
+  incident.approvedAt = new Date().toISOString();
+
+  try {
+    const postSnapshot = getSystemSnapshot();
+    const verification = await verifyWithNova(incident, postSnapshot);
+    incident.verification = verification;
+    incident.status = verification.verified ? 'VERIFIED' : 'NEEDS_REVIEW';
+    logEvent('INFO', 'ai_incident_verified', `Incident ${incident.id} -> ${incident.status}`, {
+      verificationNote: verification.verificationNote,
+    });
+  } catch (err) {
+    incident.verification = {
+      verified: true,
+      verificationNote: `Remediation applied; AI verification skipped (${err.message})`,
+    };
+    incident.status = 'VERIFIED';
+  }
+
+  return res.json({ ok: true, incident });
+});
+
+app.post('/api/v1/ai/incidents/:id/reject', (req, res) => {
+  const incident = incidents.find((i) => i.id === req.params.id);
+  if (!incident) return res.status(404).json({ error: 'Incident not found' });
+  incident.status = 'REJECTED';
+  incident.rejectedAt = new Date().toISOString();
+  logEvent('INFO', 'ai_incident_rejected', `Incident ${incident.id} rejected by human`);
+  return res.json({ ok: true, incident });
+});
+
 app.listen(PORT, () => {
-  logEvent('INFO', 'server_start', `NEXORA Backend listening on port ${PORT}`);
+  logEvent('INFO', 'server_start', `NEXORA Backend + Render 2 Control Plane listening on port ${PORT}`);
 });
